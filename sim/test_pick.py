@@ -8,7 +8,7 @@ def save(r, name, cam="front"):
     Path("out").mkdir(exist_ok=True)
     cv2.imwrite(f"out/{name}.png", cv2.cvtColor(r.frame(cam), cv2.COLOR_RGB2BGR))
 
-r = SimRobot()
+r = SimRobot(); r.realtime = 0   # test: piu' veloce possibile
 bx, by, _ = r.block_pos(); cx, cy = BOX_CENTER
 r.gripper(GRIPPER_PREGRASP)
 print("above block err", round(r.move_to(bx, by, 0.10), 4))

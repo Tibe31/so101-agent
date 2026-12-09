@@ -14,6 +14,7 @@ TCP_LOCAL = np.array([-0.005, 0.0, 0.024])
 
 
 # Limiti di sicurezza sul punto di presa (m, frame robot): vale per qualunque chiamante.
+FRAME_DT = 0.04          # un frame di stream ogni 40 ms di simulazione = 25 fps
 WORKSPACE = dict(x=(0.10, 0.38), y=(-0.30, 0.30), z=(0.005, 0.30))
 
 
@@ -29,7 +30,8 @@ class SimRobot:
         self.stop_event = threading.Event()
         self.frame_hook = None          # callable() chiamata ~20 volte/s durante i movimenti
         self.realtime = 1.0             # 1.0 = velocita' reale; 0 = il piu' veloce possibile
-        self.renderer = mujoco.Renderer(self.m, height, width)
+        self.renderer = mujoco.Renderer(self.m, height, width)               # qualita' piena (agente)
+        self.stream_renderer = mujoco.Renderer(self.m, 360, 480)             # leggero (UI)
         self.site = self.m.site("gripperframe").id
         self.arm_qadr = [self.m.joint(n).qposadr[0] for n in ARM]
         self.arm_dof = [self.m.joint(n).dofadr[0] for n in ARM]
@@ -38,12 +40,20 @@ class SimRobot:
         self.lo = np.array([self.m.jnt_range[self.m.joint(n).id][0] for n in ARM])
         self.hi = np.array([self.m.jnt_range[self.m.joint(n).id][1] for n in ARM])
         self._approach_local = self._find_approach_axis()
-        self.go_home()
+        self.go_home(teleport=True)
 
     # ---------- percezione ----------
     def frame(self, camera="front"):
         self.renderer.update_scene(self.d, camera=camera)
         return self.renderer.render().copy()
+
+    def stream_frame(self, camera="front"):
+        """Frame per la UI: stessa scena ma senza ombre e riflessi (3x piu' veloce da renderizzare)."""
+        r = self.stream_renderer
+        r.update_scene(self.d, camera=camera)
+        r.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = 0
+        r.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = 0
+        return r.render()
 
     def pixel_to_table(self, u, v, z=0.0, camera="front"):
         """Pixel (u,v) della camera fissa -> (x,y,z) nel mondo, sul piano z."""
@@ -125,26 +135,50 @@ class SimRobot:
         return q, err
 
     # ---------- azione ----------
-    def _run(self, seconds):
+    def _run(self, seconds, ctrl_fn=None):
+        """Avanza la fisica di `seconds`. ctrl_fn(t) imposta i comandi a OGNI passo (movimento continuo).
+        Ogni FRAME_DT pubblica un frame e, se realtime, aspetta il tempo reale; se il render rallenta
+        oltre un frame di ritardo, salta il frame invece di accumulare lag."""
         dt = self.m.opt.timestep
-        every = int(0.05 / dt)                       # un frame ogni 50 ms di simulazione
+        n, every = int(round(seconds / dt)), int(round(FRAME_DT / dt))
         t0 = time.perf_counter()
-        for i in range(int(seconds / dt)):
-            if i % every == 0 and i:
-                if self.frame_hook:
-                    self.frame_hook()
-                if self.realtime:                    # passo in tempo reale
+        for i in range(n):
+            if ctrl_fn is not None:
+                ctrl_fn(i * dt)
+            if i % every == 0:
+                late = 0.0
+                if self.realtime:
                     lag = i * dt / self.realtime - (time.perf_counter() - t0)
                     if lag > 0:
                         time.sleep(lag)
-            if i % 50 == 0 and self.stop_event.is_set():
+                    else:
+                        late = -lag
+                if self.frame_hook and late < FRAME_DT:
+                    self.frame_hook()
+            if i % 25 == 0 and self.stop_event.is_set():
                 # congela il bersaglio alla posa attuale: il robot si ferma dov'e'
                 for a, qa in zip(self.arm_act, self.arm_qadr):
                     self.d.ctrl[a] = self.d.qpos[qa]
                 raise Stopped("STOP premuto dall'operatore")
             mujoco.mj_step(self.m, self.d)
 
-    def move_to(self, x, y, z, down=True, seconds=1.5):
+    @staticmethod
+    def _minjerk(u):
+        u = min(max(u, 0.0), 1.0)
+        return u * u * u * (10 + u * (-15 + 6 * u))          # 0 -> 1, velocita' e accelerazione nulle agli estremi
+
+    def _move_joints(self, q1, seconds=None):
+        q0 = np.array([self.d.ctrl[a] for a in self.arm_act])
+        if seconds is None:                                     # durata proporzionale alla distanza
+            seconds = float(np.clip(0.5 + np.max(np.abs(q1 - q0)) / 0.8, 0.7, 3.0))
+
+        def ctrl(t):
+            q = q0 + (q1 - q0) * self._minjerk(t / seconds)
+            for a, v in zip(self.arm_act, q):
+                self.d.ctrl[a] = v
+        self._run(seconds, ctrl)
+
+    def move_to(self, x, y, z, down=True, seconds=None):
         """Porta la punta della pinza in (x,y,z) [m]. Ritorna l'errore finale [m]."""
         for name, v in zip("xyz", (x, y, z)):
             lo, hi = WORKSPACE[name]
@@ -152,12 +186,7 @@ class SimRobot:
                 raise ValueError(f"{name}={v:.3f} fuori dal workspace consentito [{lo}, {hi}] m")
         target = np.array([x, y, z], float)
         q1 = self.ik(target, down)
-        q0 = np.array([self.d.ctrl[a] for a in self.arm_act])
-        steps = 30
-        for i in range(1, steps + 1):
-            for a, v in zip(self.arm_act, q0 + (q1 - q0) * i / steps):
-                self.d.ctrl[a] = v
-            self._run(seconds / steps)
+        self._move_joints(q1, seconds)
         self._run(0.3)
         return float(np.linalg.norm(self.gripper_pos() - target))
 
@@ -165,18 +194,28 @@ class SimRobot:
         """open_: True = tutto aperto, False = chiuso, oppure un angolo in rad."""
         if isinstance(open_, bool):
             open_ = GRIPPER_OPEN if open_ else GRIPPER_CLOSED
-        self.d.ctrl[self.grip_act] = open_
-        self._run(seconds)
+        g0 = float(self.d.ctrl[self.grip_act])
+        ramp = min(0.5, seconds)
 
-    def go_home(self):
-        self.d.ctrl[self.grip_act] = GRIPPER_OPEN
-        self.d.qpos[self.m.joint("gripper").qposadr[0]] = GRIPPER_OPEN
-        # posa di riposo: pinza in alto davanti al robot, verso il basso
-        q = self.ik(np.array([0.2, 0.0, 0.15]))
-        for a, i, v in zip(self.arm_qadr, self.arm_act, q):
-            self.d.qpos[a] = v; self.d.ctrl[i] = v
-        mujoco.mj_forward(self.m, self.d)
-        self._run(0.5)
+        def ctrl(t):
+            self.d.ctrl[self.grip_act] = g0 + (open_ - g0) * self._minjerk(t / ramp)
+        self._run(seconds, ctrl)
+
+    HOME_TCP = (0.2, 0.0, 0.15)     # posa di riposo: pinza in alto davanti al robot, verso il basso
+
+    def go_home(self, teleport=False):
+        """Riporta il braccio a casa con un movimento continuo (teleport=True solo all'avvio)."""
+        q = self.ik(np.array(self.HOME_TCP))
+        if teleport:
+            self.d.qpos[self.m.joint("gripper").qposadr[0]] = GRIPPER_OPEN
+            self.d.ctrl[self.grip_act] = GRIPPER_OPEN
+            for qa, i, v in zip(self.arm_qadr, self.arm_act, q):
+                self.d.qpos[qa] = v; self.d.ctrl[i] = v
+            mujoco.mj_forward(self.m, self.d)
+            self._run(0.5)
+            return
+        self._move_joints(q)
+        self.gripper(GRIPPER_OPEN, 0.6)
 
     # ---------- solo simulazione ----------
     def shuffle(self, rng=None):

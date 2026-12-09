@@ -51,19 +51,32 @@ class Sim:
         self.api = RobotAPI(self.robot)
         self.latest: dict[str, bytes] = {}       # ultimo JPEG per camera (scritto dal thread sim)
         self.version = 0                          # incrementa a ogni pubblicazione
+        self.loop = None                          # event loop del server (per svegliare gli stream)
+        self.subscribers: set = set()             # una asyncio.Queue(1) per ogni stream aperto
         self.robot.frame_hook = self.publish
         self.pool.submit(self.publish).result()
 
     def publish(self):
-        """Chiamata nel thread sim: renderizza entrambe le camere e le mette in cache per la UI."""
+        """Chiamata nel thread sim: renderizza le camere (versione leggera) e le consegna agli stream."""
+        frames = {}
         for cam in ("front", "wrist"):
-            img = cv2.cvtColor(self.robot.frame(cam), cv2.COLOR_RGB2BGR)
-            self.latest[cam] = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+            img = cv2.cvtColor(self.robot.stream_frame(cam), cv2.COLOR_RGB2BGR)
+            frames[cam] = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        self.latest = frames
         self.version += 1
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._fanout, frames)
+
+    def _fanout(self, frames):
+        """Nel loop del server: consegna l'ultimo frame a ogni stream, scartando quelli non ancora spediti."""
+        for q in self.subscribers:
+            if q.full():
+                q.get_nowait()
+            q.put_nowait(frames)
 
     def close(self):
         """Libera il renderer NEL thread che l'ha creato (contesto OpenGL), poi ferma il thread."""
-        self.pool.submit(lambda: self.robot.renderer.close()).result()
+        self.pool.submit(lambda: (self.robot.renderer.close(), self.robot.stream_renderer.close())).result()
         self.pool.shutdown()
 
     async def run(self, fn, *a, **k):

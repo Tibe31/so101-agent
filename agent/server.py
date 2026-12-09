@@ -9,14 +9,17 @@ from .tools import Sim
 from .core import AgentSession
 
 STATIC = Path(__file__).parent / "static"
+CRLF = bytes((13, 10))
 
 
-def make_app(model, effort):
+def make_app(model, effort, speed=1.0):
     state = {}
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
         state["sim"] = Sim()
+        state["sim"].loop = asyncio.get_running_loop()
+        state["sim"].robot.realtime = speed          # 1.0 = tempo reale, 2.0 = doppia velocita', 0 = il piu' veloce possibile
         state["agent"] = AgentSession(state["sim"], model=model, effort=effort)
         await state["agent"].start()
         yield
@@ -36,19 +39,24 @@ def make_app(model, effort):
     @app.get("/stream/{cam}")
     async def stream(cam: str):
         cam = cam if cam in ("front", "wrist") else "front"
+        sim = state["sim"]
 
         async def gen():
-            seen, last = -1, 0.0
-            while True:
-                sim = state["sim"]
-                # nuovo frame, oppure heartbeat ogni 0.5 s: il browser mostra una parte solo quando
-                # arriva il boundary della successiva, quindi su scena ferma servirebbe un rinvio
-                if cam in sim.latest and (sim.version != seen or time.monotonic() - last > 0.5):
-                    seen, last = sim.version, time.monotonic()
-                    jpg = sim.latest[cam]
-                    yield (b"--f\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpg)).encode()
-                           + b"\r\n\r\n" + jpg + b"\r\n")
-                await asyncio.sleep(0.03)
+            q = asyncio.Queue(maxsize=1)
+            sim.subscribers.add(q)
+            frames = sim.latest
+            try:
+                while True:
+                    if cam in frames:
+                        jpg = frames[cam]
+                        yield (b"--f" + CRLF + b"Content-Type: image/jpeg" + CRLF + b"Content-Length: "
+                               + str(len(jpg)).encode() + CRLF + CRLF + jpg + CRLF)
+                    try:
+                        frames = await asyncio.wait_for(q.get(), 0.5)
+                    except asyncio.TimeoutError:
+                        frames = sim.latest          # heartbeat: il browser mostra una parte solo col boundary successivo
+            finally:
+                sim.subscribers.discard(q)
         return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=f")
 
     @app.get("/state")
@@ -105,5 +113,6 @@ if __name__ == "__main__":
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--speed", type=float, default=1.0, help="velocita' della simulazione (1 = tempo reale, 0 = massima)")
     a = ap.parse_args()
-    uvicorn.run(make_app(a.model, a.effort), host="127.0.0.1", port=a.port, log_level="warning")
+    uvicorn.run(make_app(a.model, a.effort, a.speed), host="127.0.0.1", port=a.port, log_level="warning")
