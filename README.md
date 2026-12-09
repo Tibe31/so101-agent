@@ -94,6 +94,16 @@ browser  <-- MJPEG + SSE -->  agent/server.py (FastAPI)
 - Pick works with a 3 cm cube. Grasping thin objects is fragile.
 - The real-robot backend (LeRobot, camera calibration) does not exist yet.
 
+## Roadmap: real robot
+
+Not implemented. The agent, prompt, tool interface, server and UI are meant to carry over unchanged; what changes is the backend behind `RobotAPI`. It is not a drop-in swap, and the real work is calibration and safety:
+
+1. **Real backend.** A `RealRobot` class with the same interface as `SimRobot` (`frame`, `move_to`, `gripper`, `go_home`, `tcp`, `orientation`, `stop_event`) that sends joint targets to the servos through [LeRobot](https://github.com/huggingface/lerobot) and reads the real state. The MuJoCo model can still be used for kinematics (IK) only.
+2. **Front camera calibration.** `pixel_to_table` currently uses the exact simulated camera pose. A real camera needs intrinsics and extrinsics (e.g. an ArUco board on the table); without it the agent's positions are off. The wrist camera is used for visual checks only.
+3. **Accuracy and grasping.** Real servos have backlash and load-dependent error, so commanded and actual poses differ; grasp force and friction differ from the simulation. Expect to tune pad height, approach heights and gripper presets.
+4. **Safety.** Remove or sandbox `run_python`; add speed and torque limits, a table-collision check, and a physical emergency stop (the software STOP is not enough on hardware). Start with reduced speed and the operator's hand on the power switch.
+5. **Prompt and workspace.** Re-measure the workspace limits, object sizes and heights, and update `agent/prompt.py` and `WORKSPACE` accordingly.
+
 ## License and credits
 
 Released under the [MIT License](LICENSE). Robot model from [TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) (Apache-2.0). Inspired by a YouTube demo of a vision-language model driving an SO-101 in Isaac Sim.
