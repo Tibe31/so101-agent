@@ -94,6 +94,6 @@ browser  <-- MJPEG + SSE -->  agent/server.py (FastAPI)
 - Pick works with a 3 cm cube. Grasping thin objects is fragile.
 - The real-robot backend (LeRobot, camera calibration) does not exist yet.
 
-## Credits
+## License and credits
 
-Robot model from [TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) (Apache-2.0). Inspired by a YouTube demo of a vision-language model driving an SO-101 in Isaac Sim.
+Released under the [MIT License](LICENSE). Robot model from [TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) (Apache-2.0). Inspired by a YouTube demo of a vision-language model driving an SO-101 in Isaac Sim.
