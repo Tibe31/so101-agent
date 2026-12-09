@@ -18,8 +18,34 @@ BLOCK_POS = (0.25, 0.06, BLOCK_SIZE)
 BOX_CENTER = (0.22, -0.15)
 
 
+# Pad di collisione delle ganasce (box). Le mesh del modello hanno collisione a involucro
+# convesso: quello della ganascia fissa riempie lo spazio di presa e il blocco non entra.
+# Valori misurati dalle mesh (frame del body: "gripper" per la fissa, "moving_jaw..." per la mobile;
+# quello mobile e' allineato alla ganascia chiusa a ~0.12 rad).
+JAW_PADS = {
+    "gripper": dict(pos=[-0.0154, -0.00022, -0.08363], quat=[0.70711, 0, 0.70711, 0],
+                    size=[0.0205, 0.007, 0.0075]),
+    "moving_jaw_so101_v1": dict(pos=[-0.00651, -0.05736, 0.01902],
+                                quat=[-0.46912, 0.46912, -0.52908, 0.52908],
+                                size=[0.018, 0.006, 0.004]),
+}
+
+
+def _add_jaw_pads(spec):
+    for body_name, pad in JAW_PADS.items():
+        body = next(b for b in spec.bodies if b.name == body_name)
+        for g in body.geoms:                       # spegni le collisioni a hull di questo body
+            if g.contype or g.conaffinity:
+                g.contype = 0; g.conaffinity = 0
+        body.add_geom(name=f"pad_{body_name}", type=mujoco.mjtGeom.mjGEOM_BOX,
+                      pos=pad["pos"], quat=pad["quat"], size=pad["size"],
+                      friction=[1.5, 0.02, 0.002], solref=[0.004, 1], solimp=[0.95, 0.99, 0.001, 0.5, 2],
+                      rgba=[1, 0, 0, 0.0])         # invisibile; mettere alpha>0 per debug
+
+
 def build_spec() -> mujoco.MjSpec:
     spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
+    _add_jaw_pads(spec)
     spec.option.timestep = 0.002
     w = spec.worldbody
 
@@ -36,7 +62,8 @@ def build_spec() -> mujoco.MjSpec:
     b = w.add_body(name="block", pos=BLOCK_POS)
     b.add_freejoint()
     b.add_geom(name="block_geom", type=mujoco.mjtGeom.mjGEOM_BOX,
-               size=[BLOCK_SIZE] * 3, rgba=[0.5, 0.5, 0.5, 1], mass=0.03, friction=[1.2, 0.01, 0.001])
+               size=[BLOCK_SIZE] * 3, rgba=[0.5, 0.5, 0.5, 1], mass=0.03, friction=[1.5, 0.02, 0.002],
+               solref=[0.004, 1], solimp=[0.95, 0.99, 0.001, 0.5, 2])
 
     # box aperto: fondo + 4 pareti (statico)
     cx, cy = BOX_CENTER
