@@ -1,4 +1,5 @@
 """Backend simulato: stessa interfaccia che avra' quello reale (LeRobot)."""
+import threading, time
 import numpy as np
 import mujoco
 from .scene import build_model, JOINTS
@@ -12,11 +13,22 @@ GRIPPER_PREGRASP = 0.55     # apertura ~5.5 cm: lascia ~1.2 cm per lato su un cu
 TCP_LOCAL = np.array([-0.005, 0.0, 0.024])
 
 
+# Limiti di sicurezza sul punto di presa (m, frame robot): vale per qualunque chiamante.
+WORKSPACE = dict(x=(0.10, 0.38), y=(-0.30, 0.30), z=(0.005, 0.30))
+
+
+class Stopped(RuntimeError):
+    """Sollevata quando l'operatore preme STOP durante un movimento."""
+
+
 class SimRobot:
     def __init__(self, width=640, height=480):
         self.m = build_model()
         self.d = mujoco.MjData(self.m)
         self.w, self.h = width, height
+        self.stop_event = threading.Event()
+        self.frame_hook = None          # callable() chiamata ~20 volte/s durante i movimenti
+        self.realtime = 1.0             # 1.0 = velocita' reale; 0 = il piu' veloce possibile
         self.renderer = mujoco.Renderer(self.m, height, width)
         self.site = self.m.site("gripperframe").id
         self.arm_qadr = [self.m.joint(n).qposadr[0] for n in ARM]
@@ -114,11 +126,30 @@ class SimRobot:
 
     # ---------- azione ----------
     def _run(self, seconds):
-        for _ in range(int(seconds / self.m.opt.timestep)):
+        dt = self.m.opt.timestep
+        every = int(0.05 / dt)                       # un frame ogni 50 ms di simulazione
+        t0 = time.perf_counter()
+        for i in range(int(seconds / dt)):
+            if i % every == 0 and i:
+                if self.frame_hook:
+                    self.frame_hook()
+                if self.realtime:                    # passo in tempo reale
+                    lag = i * dt / self.realtime - (time.perf_counter() - t0)
+                    if lag > 0:
+                        time.sleep(lag)
+            if i % 50 == 0 and self.stop_event.is_set():
+                # congela il bersaglio alla posa attuale: il robot si ferma dov'e'
+                for a, qa in zip(self.arm_act, self.arm_qadr):
+                    self.d.ctrl[a] = self.d.qpos[qa]
+                raise Stopped("STOP premuto dall'operatore")
             mujoco.mj_step(self.m, self.d)
 
     def move_to(self, x, y, z, down=True, seconds=1.5):
         """Porta la punta della pinza in (x,y,z) [m]. Ritorna l'errore finale [m]."""
+        for name, v in zip("xyz", (x, y, z)):
+            lo, hi = WORKSPACE[name]
+            if not lo <= v <= hi:
+                raise ValueError(f"{name}={v:.3f} fuori dal workspace consentito [{lo}, {hi}] m")
         target = np.array([x, y, z], float)
         q1 = self.ik(target, down)
         q0 = np.array([self.d.ctrl[a] for a in self.arm_act])
@@ -146,3 +177,13 @@ class SimRobot:
             self.d.qpos[a] = v; self.d.ctrl[i] = v
         mujoco.mj_forward(self.m, self.d)
         self._run(0.5)
+
+    # ---------- solo simulazione ----------
+    def shuffle(self, rng=None):
+        """Riposiziona il blocco a caso sul tavolo (fuori dal box)."""
+        rng = rng or np.random.default_rng()
+        b = self.m.body("block")
+        adr = self.m.jnt_qposadr[b.jntadr[0]]
+        self.d.qpos[adr:adr + 7] = [rng.uniform(0.17, 0.32), rng.uniform(-0.02, 0.15), 0.015, 1, 0, 0, 0]
+        self.d.qvel[:] = 0
+        mujoco.mj_forward(self.m, self.d)

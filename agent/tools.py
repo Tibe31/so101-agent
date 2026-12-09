@@ -1,0 +1,195 @@
+"""Tool MCP in-process che l'agente Claude usa per vedere e muovere il robot.
+
+Tutto il simulatore vive in UN thread dedicato: il contesto OpenGL di MuJoCo deve essere
+usato dallo stesso thread che l'ha creato. Il backend reale (LeRobot) potra' sostituire
+`RobotAPI` senza cambiare i tool.
+"""
+import asyncio, base64, contextlib, functools, io, traceback
+from concurrent.futures import ThreadPoolExecutor
+import cv2
+import numpy as np
+from claude_agent_sdk import tool, create_sdk_mcp_server, ToolAnnotations
+
+from sim.backend import SimRobot, GRIPPER_OPEN, GRIPPER_CLOSED, GRIPPER_PREGRASP
+
+GRIPPER_PRESETS = {"open": GRIPPER_OPEN, "pregrasp": GRIPPER_PREGRASP, "closed": GRIPPER_CLOSED}
+
+
+class RobotAPI:
+    """Superficie ristretta del robot, identica in sim e (in futuro) sul reale.
+    Volutamente NON espone la posizione vera degli oggetti: l'agente deve vederla."""
+
+    def __init__(self, robot: SimRobot):
+        self._r = robot
+
+    def frame(self, camera="front"):                 # RGB uint8 HxWx3
+        return self._r.frame(camera)
+
+    def pixel_to_table(self, u, v, z=0.0):           # camera front -> (x, y, z) in metri
+        return self._r.pixel_to_table(u, v, z, "front")
+
+    def move_to(self, x, y, z):
+        return self._r.move_to(x, y, z)
+
+    def gripper(self, state):
+        return self._r.gripper(GRIPPER_PRESETS[state] if isinstance(state, str) else state)
+
+    def go_home(self):
+        return self._r.go_home()
+
+    def tcp(self):
+        return self._r.tcp().copy()
+
+    def jaw_angle(self):
+        return float(self._r.d.qpos[self._r.m.joint("gripper").qposadr[0]])
+
+
+class Sim:
+    def __init__(self):
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="sim")
+        self.robot: SimRobot = self.pool.submit(SimRobot).result()
+        self.api = RobotAPI(self.robot)
+        self.latest: dict[str, bytes] = {}       # ultimo JPEG per camera (scritto dal thread sim)
+        self.version = 0                          # incrementa a ogni pubblicazione
+        self.robot.frame_hook = self.publish
+        self.pool.submit(self.publish).result()
+
+    def publish(self):
+        """Chiamata nel thread sim: renderizza entrambe le camere e le mette in cache per la UI."""
+        for cam in ("front", "wrist"):
+            img = cv2.cvtColor(self.robot.frame(cam), cv2.COLOR_RGB2BGR)
+            self.latest[cam] = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        self.version += 1
+
+    def close(self):
+        """Libera il renderer NEL thread che l'ha creato (contesto OpenGL), poi ferma il thread."""
+        self.pool.submit(lambda: self.robot.renderer.close()).result()
+        self.pool.shutdown()
+
+    async def run(self, fn, *a, **k):
+        def job():
+            try:
+                return fn(*a, **k)
+            finally:
+                self.publish()                   # frame finale dopo ogni azione (anche se interrotta)
+        return await asyncio.get_running_loop().run_in_executor(self.pool, job)
+
+
+def _jpeg_block(img_rgb, quality=85):
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return {"type": "image", "data": base64.b64encode(buf.tobytes()).decode("ascii"), "mimeType": "image/jpeg"}
+
+
+def _text(s, err=False):
+    out = {"content": [{"type": "text", "text": s}]}
+    if err:
+        out["is_error"] = True
+    return out
+
+
+def build_server(sim: Sim):
+    api = sim.api
+    RO = ToolAnnotations(readOnlyHint=True)
+    motion_lock = asyncio.Lock()
+
+    def _guard(handler):
+        """Un solo comando di movimento alla volta: se ne arriva un altro mentre uno e' in corso
+        (il modello puo' emettere tool call in parallelo) viene rifiutato, cosi' il modello deve
+        leggere il risultato di ogni movimento prima di decidere il successivo."""
+        @functools.wraps(handler)
+        async def wrapped(args):
+            if motion_lock.locked():
+                return _text("Refused: another motion command is still running. Send motion commands "
+                             "(move_to, gripper, go_home) ONE AT A TIME and wait for each result before the next.", err=True)
+            async with motion_lock:
+                return await handler(args)
+        return wrapped
+
+    @tool("get_frame", "Capture an image from a camera. 'front' is a fixed camera facing the robot (640x480); "
+          "'wrist' is mounted on the gripper and looks at the jaws.",
+          {"type": "object", "properties": {"camera": {"type": "string", "enum": ["front", "wrist"]}},
+           "required": ["camera"]}, annotations=RO)
+    async def get_frame(args):
+        img = await sim.run(api.frame, args["camera"])
+        return {"content": [_jpeg_block(img), {"type": "text", "text": f"{args['camera']} camera, {img.shape[1]}x{img.shape[0]} px"}]}
+
+    @tool("pixel_to_table", "Convert a pixel (u=column, v=row) of the FRONT camera to world coordinates (meters) "
+          "by intersecting the viewing ray with the horizontal plane at height z. Use z = height of the surface "
+          "you actually clicked on (e.g. the top face of an object), z=0 for the table.",
+          {"type": "object", "properties": {"u": {"type": "number"}, "v": {"type": "number"},
+                                            "z": {"type": "number", "description": "plane height in meters, default 0"}},
+           "required": ["u", "v"]}, annotations=RO)
+    async def pixel_to_table(args):
+        p = await sim.run(api.pixel_to_table, args["u"], args["v"], args.get("z", 0.0))
+        return _text(f"x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f} (m)")
+
+    @tool("move_to", "Move the grasp point (the point between the open jaws, gripper pointing down) to world "
+          "(x, y, z) in meters. The arm moves there and stops. Returns the final position error. Rejects targets "
+          "outside the safe workspace x[0.10,0.38] y[-0.30,0.30] z[0.005,0.30].",
+          {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
+           "required": ["x", "y", "z"]})
+    @_guard
+    async def move_to(args):
+        try:
+            err = await sim.run(api.move_to, args["x"], args["y"], args["z"])
+        except ValueError as e:
+            return _text(f"Refused: {e}", err=True)
+        except Exception as e:                       # incluso Stopped
+            return _text(f"Movement aborted: {type(e).__name__}: {e}", err=True)
+        p = api.tcp()
+        return _text(f"Reached x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; position error {err*1000:.1f} mm")
+
+    @tool("gripper", "Set the gripper: 'open' (fully open), 'pregrasp' (about 5.5 cm gap, right for a 3 cm object) "
+          "or 'closed' (squeezes whatever is between the jaws).",
+          {"type": "object", "properties": {"state": {"type": "string", "enum": ["open", "pregrasp", "closed"]}},
+           "required": ["state"]})
+    @_guard
+    async def gripper(args):
+        try:
+            await sim.run(api.gripper, args["state"])
+        except Exception as e:
+            return _text(f"Gripper aborted: {e}", err=True)
+        return _text(f"gripper {args['state']}, jaw angle now {api.jaw_angle():.2f} rad "
+                     "(about 0.0-0.2 when closed on a 3 cm object = it is holding something; <0 means jaws closed on nothing)")
+
+    @tool("go_home", "Return the arm to its safe home pose above the table, gripper open.", {})
+    @_guard
+    async def go_home(args):
+        try:
+            await sim.run(api.go_home)
+        except Exception as e:
+            return _text(f"Aborted: {e}", err=True)
+        return _text("Arm at home pose.")
+
+    @tool("get_state", "Current grasp-point position (m) and gripper jaw angle (rad).", {}, annotations=RO)
+    async def get_state(args):
+        p = api.tcp()
+        return _text(f"grasp point x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; jaw angle {api.jaw_angle():.2f} rad")
+
+    @tool("run_python", "Run Python in the robot process, e.g. to analyse camera images with OpenCV/numpy. "
+          "Available names: robot (frame(cam)->RGB uint8 array, pixel_to_table(u,v,z), move_to, gripper, go_home, tcp()), "
+          "np, cv2. Use print() for output. Optionally set a variable `image` (RGB uint8 array) to get it back as a picture "
+          "(e.g. an annotated frame). Variables do not persist between calls.",
+          {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]})
+    async def run_python(args):
+        def _exec():
+            buf, ns = io.StringIO(), {"robot": api, "np": np, "cv2": cv2}
+            try:
+                with contextlib.redirect_stdout(buf):
+                    exec(compile(args["code"], "<agent>", "exec"), ns)
+                return buf.getvalue(), ns.get("image"), None
+            except Exception:
+                return buf.getvalue(), None, traceback.format_exc(limit=3)
+        out, image, err = await sim.run(_exec)
+        text = (out[-4000:] if out else "(no output)") + (f"\n--- error ---\n{err}" if err else "")
+        blocks = [{"type": "text", "text": text}]
+        if isinstance(image, np.ndarray) and image.ndim == 3:
+            blocks.insert(0, _jpeg_block(image.astype(np.uint8)))
+        return {"content": blocks, **({"is_error": True} if err else {})}
+
+    tools = [get_frame, pixel_to_table, move_to, gripper, go_home, get_state, run_python]
+    return create_sdk_mcp_server(name="robot", version="1.0.0", tools=tools)
+
+
+ALLOWED = [f"mcp__robot__{n}" for n in
+           ("get_frame", "pixel_to_table", "move_to", "gripper", "go_home", "get_state", "run_python")]

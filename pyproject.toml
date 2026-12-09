@@ -3,7 +3,10 @@ name = "so101-agent"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    "claude-agent-sdk>=0.2.190",
+    "fastapi>=0.166.0",
     "mujoco>=4.1.0",
     "numpy>=2.4.6",
     "opencv-python>=5.1.0.95",
+    "uvicorn>=0.56.0",
 ]
