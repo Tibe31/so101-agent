@@ -4,7 +4,7 @@ A Claude agent that controls an **SO-ARM101 (SO-101)** robot arm in a **MuJoCo**
 
 ![demo](docs/demo.gif)
 
-*Scripted push on the domino row, front camera (left) and wrist camera (right).*
+*Scripted demo: the gripper gently touches only the first domino and the chain reaction does the rest. Front camera (left), wrist camera (right).*
 
 ![UI](docs/ui.png)
 

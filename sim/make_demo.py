@@ -1,4 +1,4 @@
-"""Genera docs/demo.gif: spinta scriptata sulla fila di domino, camere front + wrist.
+"""Genera docs/demo.gif: tocco leggero sul primo domino: la reazione a catena abbatte gli altri, camere front + wrist.
 
     uv run --with pillow python sim/make_demo.py
 """
@@ -24,11 +24,14 @@ if __name__ == "__main__":
     r.frame_hook = grab
 
     r._run(0.8)
-    r.gripper(False, 0.6)
-    x, z = 0.25, 0.045
-    r.move_to(x, 0.14, 0.10); r.move_to(x, 0.14, z)
-    r.move_to(x, -0.12, z)
-    r._run(1.5)
+    r.gripper(False, 0.6)                                  # ganasce chiuse = lama
+    x, z = 0.27, 0.045                                      # lama al centro della larghezza dei domino
+    r.move_to(x, 0.16, 0.10); r.move_to(x, 0.16, z)         # accanto al primo domino (capo +y)
+    r.move_to(x, 0.10, z, seconds=2.5)                      # tocco lento: solo il primo domino, la catena fa il resto
+    r._run(0.4)
+    r.move_to(x, 0.16, z, seconds=1.0)                      # il braccio si ritira mentre i domino cadono
+    r.move_to(x, 0.16, 0.12)
+    r._run(2.5)
     r.go_home()
     print("fallen:", r.fallen_dominoes(), "frames:", len(frames), "size:", frames[0].size)
 
