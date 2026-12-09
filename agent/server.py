@@ -24,6 +24,7 @@ def make_app(model, effort, speed=1.0, scene="pick", n_dominoes=6):
         await state["agent"].start()
         yield
         await state["agent"].close()
+        state["sim"].close()                         # libera i renderer OpenGL nel thread della simulazione
 
     app = FastAPI(lifespan=lifespan)
 
@@ -115,8 +116,10 @@ if __name__ == "__main__":
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--port", type=int, default=8000)
-    ap.add_argument("--scene", choices=["pick", "domino"], default="pick")
+    ap.add_argument("--scene", choices=["pick", "domino", "letters"], default="pick")
     ap.add_argument("--dominoes", type=int, default=6, help="numero di domino (scena domino)")
+    ap.add_argument("--blocks", type=int, default=6, help="numero di cubetti con lettere (scena letters)")
     ap.add_argument("--speed", type=float, default=1.0, help="velocita' della simulazione (1 = tempo reale, 0 = massima)")
     a = ap.parse_args()
-    uvicorn.run(make_app(a.model, a.effort, a.speed, a.scene, a.dominoes), host="127.0.0.1", port=a.port, log_level="warning")
+    uvicorn.run(make_app(a.model, a.effort, a.speed, a.scene, a.blocks if a.scene == "letters" else a.dominoes), host="127.0.0.1", port=a.port, log_level="warning",
+                timeout_graceful_shutdown=2)   # gli stream MJPEG/SSE non finiscono mai: senza questo Ctrl+C resta appeso

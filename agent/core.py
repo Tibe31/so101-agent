@@ -7,7 +7,7 @@ from .prompt import build_prompt
 
 
 class AgentSession:
-    def __init__(self, sim: Sim, model="claude-opus-5-5", effort="medium", max_budget_usd=50.0, max_turns=60):
+    def __init__(self, sim: Sim, model="claude-opus-5-5", effort="medium", max_budget_usd=50.0, max_turns=400):
         self.sim, self.model, self.effort = sim, model, effort
         self.max_budget_usd, self.max_turns = max_budget_usd, max_turns
         self.server = build_server(sim)

@@ -46,8 +46,31 @@ DOMINO = dict(
 - Typical pick (if you need to grasp something): gripper""")
 
 
+LETTERS = dict(
+    vision="""The letters are small (about 20 px tall in the front camera). To read them reliably, crop and enlarge the
+  region around each cube with run_python (assign the enlarged crop to `image` to see it), or hover the gripper above a
+  cube and look through the wrist camera. Read every letter before acting and say which letter you see on which cube;
+  if you are unsure, look closer instead of guessing. Convert pixels with z=0.04 (top face of a cube). In the front
+  camera image, left-to-right is increasing world y.""",
+    objects="""- Objects: {n} cubes, 4 cm per side, lying on the table at random positions. Each cube has the same capital letter
+  printed on all its faces and one of four colors (red, blue, green, yellow). The letters are all different and change
+  at every run. A cube may be rotated about the vertical axis by up to about 35 degrees. You do not know their
+  positions in advance: find them from the cameras.
+""",
+    geometry="""  A cube's center is at z=0.02 and its top face at z=0.04. Use gripper 'pregrasp' before descending to z=0.02;
+  closed on a cube the jaw angle stays well above 0 (about 0.4 rad). The jaws square a rotated cube up, so rotating the
+  wrist (roll) is only needed if a grasp fails. When placing cubes keep at least 6.5 cm between their centers so the
+  jaws do not hit the neighbours. Accuracy drops near the edges of the workspace (|y| above about 0.22, x below
+  0.17 or above 0.33: errors of 1-2 cm), so prefer placing cubes well inside it.
+""",
+    recipe="""- Typical tasks: pick a cube by its letter or color and place it where asked; sort, order alphabetically or spell a
+  word by placing cubes in a row along y at x about 0.25 (the front camera reads a row left-to-right in increasing y).
+  After each placement check with the front camera that the cube is where you intended and that the letters read right.
+- Typical pick: gripper""")
+
+
 def build_prompt(scene="pick", n=6):
-    cfg = DOMINO if scene == "domino" else PICK
+    cfg = {"domino": DOMINO, "letters": LETTERS}.get(scene, PICK)
     text = COMMON_HEAD.replace("{objects}", cfg["objects"].replace("{n}", str(n))) \
                       .replace("{vision}", cfg["vision"]).replace("{geometry}", cfg["geometry"]).replace("{recipe}", cfg["recipe"])
     return text

@@ -163,7 +163,7 @@ def build_server(sim: Sim):
         return _text(f"Reached x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; position error {err*1000:.1f} mm; "
                      f"achieved pitch {pitch:.2f} rad, roll {roll:.2f} rad")
 
-    @tool("gripper", "Set the gripper: 'open' (fully open), 'pregrasp' (about 5.5 cm gap, right for a 3 cm object) "
+    @tool("gripper", "Set the gripper: 'open' (fully open), 'pregrasp' (about 5.5 cm gap, right for 3-4 cm objects) "
           "or 'closed' (squeezes whatever is between the jaws).",
           {"type": "object", "properties": {"state": {"type": "string", "enum": ["open", "pregrasp", "closed"]}},
            "required": ["state"]})
@@ -174,7 +174,8 @@ def build_server(sim: Sim):
         except Exception as e:
             return _text(f"Gripper aborted: {e}", err=True)
         return _text(f"gripper {args['state']}, jaw angle now {api.jaw_angle():.2f} rad "
-                     "(about 0.0-0.2 when closed on a 3 cm object = it is holding something; <0 means jaws closed on nothing)")
+                     "(clearly above 0, e.g. 0.1-0.2 for a 3 cm object or about 0.4 for a 4 cm one, = it is holding something; "
+                     "about 0 or below means the jaws closed on nothing)")
 
     @tool("go_home", "Return the arm to its safe home pose above the table, gripper open.", {})
     @_guard

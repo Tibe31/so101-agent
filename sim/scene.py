@@ -1,6 +1,7 @@
 """Scena MuJoCo: SO-101 + tavolo + camere front/wrist, e a scelta:
   scene="pick"   blocchetto grigio + box aperto
   scene="domino" una fila di domino in piedi, colori alternati nero/bianco
+  scene="letters" cubetti con una lettera stampata su ogni faccia, lettere/colori/posizioni casuali
 
 Convenzioni: z su, il robot sta all'origine e la sua "fronte" e' +x.
 Il pavimento (z=0) e' la superficie del tavolo.
@@ -35,6 +36,45 @@ def domino_poses(n, cx=DOMINO_ROW_CENTER[0], cy=DOMINO_ROW_CENTER[1], yaw=0.0):
         t = (i - (n - 1) / 2) * DOMINO_PITCH
         out.append(([cx - t * sn, cy + t * c, DOMINO_HALF[2]], quat))
     return out
+
+
+# Cubetti con lettere: 26 lettere x 4 colori sono materiali del modello, cosi' lettere e colori di ogni cubetto
+# si cambiano a runtime (shuffle) senza ricompilare. La texture 2D e' ripetuta su tutte e 6 le facce.
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+LETTER_COLORS = {"red": (205, 60, 60), "blue": (60, 105, 205), "green": (60, 165, 95), "yellow": (235, 195, 50)}
+LETTER_HALF = 0.02                         # cubo da 4 cm
+LETTER_ZONE = dict(x=(0.17, 0.33), y=(-0.24, 0.24))
+LETTER_MIN_DIST = 0.075                    # distanza minima tra i centri (spazio per le ganasce)
+
+
+def letter_texture(ch, rgb, size=128):
+    """Faccia del cubetto: sfondo colorato, bordo scuro, lettera grande nera al centro. Array RGB uint8."""
+    import cv2
+    img = np.full((size, size, 3), rgb, np.uint8)
+    dark = tuple(int(c * 0.45) for c in rgb)
+    cv2.rectangle(img, (0, 0), (size - 1, size - 1), dark, 6)
+    font, thick = cv2.FONT_HERSHEY_DUPLEX, 7
+    (tw, th), _ = cv2.getTextSize("H", font, 1.0, thick)
+    scale = 0.62 * size / th
+    (tw, th), base = cv2.getTextSize(ch, font, scale, thick)
+    cv2.putText(img, ch, ((size - tw) // 2, (size + th) // 2), font, scale, (15, 15, 15), thick, cv2.LINE_AA)
+    return img
+
+
+def letter_layout(n, rng):
+    """n cubetti: lettere distinte, colori a caso, posizioni senza sovrapposizioni. -> [(ch, colore, x, y, yaw)]"""
+    chars = rng.choice(list(LETTERS), size=n, replace=False)
+    colors = list(LETTER_COLORS)
+    pts = []
+    for _ in range(10000):
+        p = (rng.uniform(*LETTER_ZONE["x"]), rng.uniform(*LETTER_ZONE["y"]))
+        if all(np.hypot(p[0] - q[0], p[1] - q[1]) >= LETTER_MIN_DIST for q in pts):
+            pts.append(p)
+            if len(pts) == n:
+                break
+    if len(pts) < n:
+        raise RuntimeError("zona troppo piccola per tanti cubetti")
+    return [(str(c), colors[rng.integers(len(colors))], x, y, rng.uniform(-0.6, 0.6)) for c, (x, y) in zip(chars, pts)]
 
 
 # Pad di collisione delle ganasce (box). Le mesh del modello hanno collisione a involucro
@@ -101,6 +141,21 @@ def build_spec(scene="pick", n_dominoes=6) -> mujoco.MjSpec:
             shade = 0.08 if i % 2 == 0 else 0.95            # nero / bianco alternati
             body.add_geom(name=f"domino{i}_geom", type=mujoco.mjtGeom.mjGEOM_BOX, size=list(DOMINO_HALF),
                           rgba=[shade, shade, shade, 1], mass=0.015, friction=[0.8, 0.01, 0.001])
+
+    elif scene == "letters":
+        for ch in LETTERS:
+            for cname, rgb in LETTER_COLORS.items():
+                tex = spec.add_texture(name=f"tex_{ch}_{cname}", type=mujoco.mjtTexture.mjTEXTURE_2D,
+                                       width=128, height=128, nchannel=3)
+                tex.data = letter_texture(ch, rgb).tobytes()
+                mat = spec.add_material(name=f"mat_{ch}_{cname}")
+                mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = f"tex_{ch}_{cname}"
+        for i, (ch, cname, x, y, yaw) in enumerate(letter_layout(n_dominoes, np.random.default_rng(0))):
+            body = w.add_body(name=f"letter{i}", pos=[x, y, LETTER_HALF], quat=[np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
+            body.add_freejoint()
+            body.add_geom(name=f"letter{i}_geom", type=mujoco.mjtGeom.mjGEOM_BOX, size=[LETTER_HALF] * 3,
+                          material=f"mat_{ch}_{cname}", mass=0.04, friction=[1.5, 0.02, 0.002],
+                          solref=[0.004, 1], solimp=[0.95, 0.99, 0.001, 0.5, 2])
 
     # camera fissa davanti al robot, guarda verso -x
     w.add_camera(name="front", pos=[0.75, 0.0, 0.45], mode=mujoco.mjtCamLight.mjCAMLIGHT_FIXED,

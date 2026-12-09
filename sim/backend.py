@@ -2,7 +2,7 @@
 import threading, time
 import numpy as np
 import mujoco
-from .scene import build_model, JOINTS, domino_poses, BOX_CENTER
+from .scene import build_model, JOINTS, domino_poses, BOX_CENTER, letter_layout, LETTER_HALF
 
 ARM = JOINTS[:5]            # giunti del braccio (la pinza e' a parte)
 GRIPPER_OPEN, GRIPPER_CLOSED = 1.2, 0.0
@@ -43,6 +43,9 @@ class SimRobot:
         self.hi = np.array([self.m.jnt_range[self.m.joint(n).id][1] for n in ARM])
         self._approach_local = self._find_approach_axis()
         self.go_home(teleport=True)
+        self.letters = []                # [(lettera, colore)] per ogni cubetto (scena letters)
+        if scene == "letters":
+            self.shuffle()
 
     # ---------- percezione ----------
     def frame(self, camera="front"):
@@ -257,9 +260,19 @@ class SimRobot:
             poses = domino_poses(self.n_dominoes, rng.uniform(0.21, 0.29), rng.uniform(-0.05, 0.05), rng.uniform(-0.3, 0.3))
             for i, (pos, quat) in enumerate(poses):
                 self._set_free(f"domino{i}", pos, quat)
+        elif self.scene == "letters":                    # lettere distinte, colori e posizioni casuali
+            self.letters = []
+            for i, (ch, cname, x, y, yaw) in enumerate(letter_layout(self.n_dominoes, rng)):
+                self._set_free(f"letter{i}", [x, y, LETTER_HALF + 0.0005], [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
+                self.m.geom_matid[self.m.geom(f"letter{i}_geom").id] = self.m.material(f"mat_{ch}_{cname}").id
+                self.letters.append((ch, cname))
         else:
             self._set_free("block", [rng.uniform(0.17, 0.32), rng.uniform(-0.02, 0.15), 0.015], [1, 0, 0, 0])
         mujoco.mj_forward(self.m, self.d)
+
+    def letter_positions(self):
+        """Verita' di simulazione (non per l'agente): [(lettera, colore, x, y, z)] di ogni cubetto."""
+        return [(ch, c, *self.d.body(f"letter{i}").xpos) for i, (ch, c) in enumerate(self.letters)]
 
     def fallen_dominoes(self):
         """Quanti domino sono caduti (asse z inclinato oltre 60 gradi). Verita' di simulazione, non per l'agente."""
@@ -268,6 +281,9 @@ class SimRobot:
 
     def scene_info(self):
         """Stato dell'esperimento a colpo d'occhio (verita' di simulazione, mostrata nella UI)."""
+        if self.scene == "letters":                      # da sinistra a destra come li vede la camera front (y crescente)
+            items = sorted(self.letter_positions(), key=lambda t: t[3])
+            return " ".join(f"{ch}:{c}@y{y:+.2f}" for ch, c, x, y, z in items)
         if self.scene == "domino":
             return f"domino caduti {self.fallen_dominoes()}/{self.n_dominoes}"
         b, (cx, cy) = self.block_pos(), BOX_CENTER

@@ -15,7 +15,7 @@ Simulation only for now. The idea is to prototype the agent loop, tools and safe
 ## Features
 
 - MuJoCo scene built programmatically (`MjSpec`), native on Windows/Linux/macOS, no WSL or GPU needed.
-- Two scenes: **pick** (gray cube into a blue box) and **domino** (a row of dominoes).
+- Three scenes: **pick** (gray cube into a blue box), **domino** (a row of dominoes) and **letters** (4 cm cubes with a letter on every face, random letters, colors and positions at every run, so you can ask for sorting, spelling words, picking by letter or color).
 - Two cameras: a fixed front camera and a wrist camera. The agent gets frames, a pixel-to-table conversion for the front camera, and can run short OpenCV snippets on them.
 - Restricted tool API for the agent (`get_frame`, `pixel_to_table`, `move_to`, `gripper`, `go_home`, `get_state`, `run_python`). The agent never sees simulation ground truth.
 - `move_to(x, y, z, pitch, roll)`: damped-least-squares IK for 5 joints, with an optional gripper tilt and wrist roll.
@@ -43,8 +43,9 @@ Then open <http://localhost:8000>.
 
 | option | default | meaning |
 |---|---|---|
-| `--scene {pick,domino}` | `pick` | which scene to build |
+| `--scene {pick,domino,letters}` | `pick` | which scene to build |
 | `--dominoes N` | `6` | number of dominoes (domino scene) |
+| `--blocks N` | `6` | number of lettered cubes (letters scene) |
 | `--model` | `claude-opus-5-5` | Claude model |
 | `--effort` | `medium` | reasoning effort |
 | `--port` | `8000` | web UI port |
