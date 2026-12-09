@@ -6,6 +6,10 @@ A Claude agent that controls an **SO-ARM101 (SO-101)** robot arm in a **MuJoCo**
 
 *Scripted demo: the gripper gently touches only the first domino and the chain reaction does the rest. Front camera (left), wrist camera (right).*
 
+![letters demo](docs/demo_letters.gif)
+
+*Real agent run in the **letters** scene (played at 2x): the model reads the letters from the cameras, picks the cube with the first letter of the alphabet and puts it at the requested spot. The caption shows the task and the last tool call.*
+
 ![UI](docs/ui.png)
 
 *The web UI during a real agent run: live cameras on the left, tool calls and reasoning on the right.*
@@ -60,6 +64,7 @@ uv run python -m agent.run_once "knock over all the dominoes" --scene domino
 uv run python sim/test_pick.py      # scripted pick and place
 uv run python sim/test_domino.py    # scripted pushes on the row
 uv run --with pillow python sim/make_demo.py   # regenerates docs/demo.gif
+uv run --with pillow python -m agent.make_demo        # records docs/demo_letters.gif from a real agent run (uses your Claude quota)
 ```
 
 `sim/test_restand.py` is an unfinished experiment (re-standing a fallen domino), see *Limitations*.

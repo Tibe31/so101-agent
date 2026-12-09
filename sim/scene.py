@@ -43,7 +43,9 @@ def domino_poses(n, cx=DOMINO_ROW_CENTER[0], cy=DOMINO_ROW_CENTER[1], yaw=0.0):
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 LETTER_COLORS = {"red": (205, 60, 60), "blue": (60, 105, 205), "green": (60, 165, 95), "yellow": (235, 195, 50)}
 LETTER_HALF = 0.02                         # cubo da 4 cm
-LETTER_ZONE = dict(x=(0.17, 0.33), y=(-0.24, 0.24))
+# Zona in cui la pinza puo' restare verticale fino a terra (misurato con l'IK): lontano dalla base il polso arriva a
+# fine corsa e la pinza si inclina. Rettangolo + distanza massima dalla base.
+LETTER_ZONE = dict(x=(0.16, 0.31), y=(-0.22, 0.22), rmax=0.335)
 LETTER_MIN_DIST = 0.075                    # distanza minima tra i centri (spazio per le ganasce)
 
 
@@ -68,6 +70,8 @@ def letter_layout(n, rng):
     pts = []
     for _ in range(10000):
         p = (rng.uniform(*LETTER_ZONE["x"]), rng.uniform(*LETTER_ZONE["y"]))
+        if np.hypot(*p) > LETTER_ZONE["rmax"]:
+            continue
         if all(np.hypot(p[0] - q[0], p[1] - q[1]) >= LETTER_MIN_DIST for q in pts):
             pts.append(p)
             if len(pts) == n:

@@ -160,10 +160,21 @@ def build_server(sim: Sim):
         except Exception as e:                       # incluso Stopped
             return _text(f"Movement aborted: {type(e).__name__}: {e}", err=True)
         p, (pitch, roll) = api.tcp(), api.orientation()
-        return _text(f"Reached x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; position error {err*1000:.1f} mm; "
-                     f"achieved pitch {pitch:.2f} rad, roll {roll:.2f} rad")
+        want = args.get("pitch", 0.0)
+        msg = (f"Reached x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; position error {err*1000:.1f} mm; "
+               f"achieved pitch {pitch:.2f} rad, roll {roll:.2f} rad")
+        if abs(pitch - want) > 0.1:
+            msg += ("\n" f"WARNING: you asked for pitch {want:.2f} but the arm could only reach this point with pitch {pitch:.2f}. "
+                    "Far from the base and high above the table the wrist runs out of range and the gripper tilts by itself. "
+                    "Do not descend from here to grasp: first move to a lower z (about 0.07 or less) or closer to the base "
+                    "and check that the pitch is back to about 0.")
+        if err > 0.004:
+            msg += ("\n" f"WARNING: position error {err*1000:.0f} mm. The gripper is probably touching the table or an object "
+                    "(with a tilted gripper the jaw tips hang below the grasp point: the lowest reachable grasp-point height "
+                    "is about 0.016 m at pitch 0, 0.031 at 0.4, 0.039 at 0.8).")
+        return _text(msg)
 
-    @tool("gripper", "Set the gripper: 'open' (fully open), 'pregrasp' (about 5.5 cm gap, right for 3-4 cm objects) "
+    @tool("gripper", "Set the gripper: 'open' (fully open), 'pregrasp' (a gap just wider than a 3 cm object; too tight for 4 cm ones, use 'open' for those) "
           "or 'closed' (squeezes whatever is between the jaws).",
           {"type": "object", "properties": {"state": {"type": "string", "enum": ["open", "pregrasp", "closed"]}},
            "required": ["state"]})

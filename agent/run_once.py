@@ -1,4 +1,4 @@
-"""Test end-to-end senza UI: uv run python -m agent.run_once "istruzione" [--shuffle] [--scene domino]"""
+"""Test end-to-end senza UI: uv run python -m agent.run_once "istruzione" [--shuffle] [--scene domino|letters] [--blocks N]"""
 import asyncio, sys, json
 sys.stdout.reconfigure(encoding='utf-8')
 from .tools import Sim
@@ -8,7 +8,8 @@ from sim.scene import BOX_CENTER
 
 async def main(prompt):
     scene = sys.argv[sys.argv.index('--scene') + 1] if '--scene' in sys.argv else 'pick'
-    sim = Sim(scene); ag = AgentSession(sim, max_budget_usd=50.0)
+    n = int(sys.argv[sys.argv.index('--blocks') + 1]) if '--blocks' in sys.argv else 6
+    sim = Sim(scene, n); ag = AgentSession(sim, max_budget_usd=50.0)
     if '--shuffle' in sys.argv: sim.robot.shuffle(); print('start (hidden from agent):', sim.robot.scene_info())
     await ag.start()
     ag.submit(prompt); seen = 0

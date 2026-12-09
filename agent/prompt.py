@@ -12,7 +12,7 @@ How to work
   (e.g. segment by color) and pixel_to_table. {vision}
 - Never claim an action worked without checking: after a grasp look at the jaw angle and a camera image; after a
   placement look at the scene again. If something failed, say what you saw and retry differently.
-{recipe} 'pregrasp' -> move_to above the object (z about 0.10) -> move_to down to the object center height
+{recipe} {preset} -> move_to above the object (z about 0.07: from higher up the arm cannot keep the gripper vertical) -> move_to down to the object center height
   -> gripper 'closed' -> move_to up (z about 0.12) -> move above the destination -> gripper 'open'.
 - Call motion tools (move_to, gripper, go_home) strictly one at a time and read each result before the next one;
   never batch them in parallel. Only the read-only tools (get_frame, pixel_to_table, get_state) may be batched.
@@ -47,6 +47,7 @@ DOMINO = dict(
 
 
 LETTERS = dict(
+    preset="open",
     vision="""The letters are small (about 20 px tall in the front camera). To read them reliably, crop and enlarge the
   region around each cube with run_python (assign the enlarged crop to `image` to see it), or hover the gripper above a
   cube and look through the wrist camera. Read every letter before acting and say which letter you see on which cube;
@@ -57,11 +58,13 @@ LETTERS = dict(
   at every run. A cube may be rotated about the vertical axis by up to about 35 degrees. You do not know their
   positions in advance: find them from the cameras.
 """,
-    geometry="""  A cube's center is at z=0.02 and its top face at z=0.04. Use gripper 'pregrasp' before descending to z=0.02;
+    geometry="""  A cube's center is at z=0.02 and its top face at z=0.04. Open the gripper fully ('open'; 'pregrasp' is too tight for 4 cm) before descending to z=0.02;
   closed on a cube the jaw angle stays well above 0 (about 0.4 rad). The jaws square a rotated cube up, so rotating the
-  wrist (roll) is only needed if a grasp fails. When placing cubes keep at least 6.5 cm between their centers so the
-  jaws do not hit the neighbours. Accuracy drops near the edges of the workspace (|y| above about 0.22, x below
-  0.17 or above 0.33: errors of 1-2 cm), so prefer placing cubes well inside it.
+  wrist (roll) is only needed if a grasp fails. For picking keep the gripper vertical (pitch 0): hover at z about 0.07
+  (not higher), check that the result says pitch about 0, then descend to z=0.022. A tilted gripper cannot go low (its
+  jaw tip touches the table) so it cannot grasp these cubes. When placing cubes keep at least 6.5 cm between their centers so the
+  jaws do not hit the neighbours. Near the far edges (x above about 0.31, or
+  |y| above about 0.22) the gripper can no longer stay vertical, so keep placements inside x 0.16-0.31, |y| below 0.22.
 """,
     recipe="""- Typical tasks: pick a cube by its letter or color and place it where asked; sort, order alphabetically or spell a
   word by placing cubes in a row along y at x about 0.25 (the front camera reads a row left-to-right in increasing y).
@@ -72,7 +75,7 @@ LETTERS = dict(
 def build_prompt(scene="pick", n=6):
     cfg = {"domino": DOMINO, "letters": LETTERS}.get(scene, PICK)
     text = COMMON_HEAD.replace("{objects}", cfg["objects"].replace("{n}", str(n))) \
-                      .replace("{vision}", cfg["vision"]).replace("{geometry}", cfg["geometry"]).replace("{recipe}", cfg["recipe"])
+                      .replace("{vision}", cfg["vision"]).replace("{geometry}", cfg["geometry"]).replace("{recipe}", cfg["recipe"])                       .replace("{preset}", "'" + cfg.get("preset", "pregrasp") + "'")
     return text
 
 
