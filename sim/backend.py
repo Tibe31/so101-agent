@@ -2,7 +2,7 @@
 import threading, time
 import numpy as np
 import mujoco
-from .scene import build_model, JOINTS
+from .scene import build_model, JOINTS, domino_poses, BOX_CENTER
 
 ARM = JOINTS[:5]            # giunti del braccio (la pinza e' a parte)
 GRIPPER_OPEN, GRIPPER_CLOSED = 1.2, 0.0
@@ -15,6 +15,7 @@ TCP_LOCAL = np.array([-0.005, 0.0, 0.024])
 
 # Limiti di sicurezza sul punto di presa (m, frame robot): vale per qualunque chiamante.
 FRAME_DT = 0.04          # un frame di stream ogni 40 ms di simulazione = 25 fps
+PITCH_MAX = 1.7              # rad: poco oltre l'orizzontale (pi/2)
 WORKSPACE = dict(x=(0.10, 0.38), y=(-0.30, 0.30), z=(0.005, 0.30))
 
 
@@ -23,8 +24,9 @@ class Stopped(RuntimeError):
 
 
 class SimRobot:
-    def __init__(self, width=640, height=480):
-        self.m = build_model()
+    def __init__(self, width=640, height=480, scene="pick", n_dominoes=6):
+        self.scene, self.n_dominoes = scene, n_dominoes
+        self.m = build_model(scene, n_dominoes)
         self.d = mujoco.MjData(self.m)
         self.w, self.h = width, height
         self.stop_event = threading.Event()
@@ -89,27 +91,43 @@ class SimRobot:
     def _approach_world(self):
         return self.d.site_xmat[self.site].reshape(3, 3) @ self._approach_local
 
-    def ik(self, target, down=True, iters=300):
-        """IK: posizione esatta + pinza il piu' verticale possibile. Ritorna q (5,).
+    def ik(self, target, pitch=0.0, roll=0.0, iters=300):
+        """IK: posizione esatta del punto di presa + inclinazione della pinza + roll del polso. Ritorna q (5,).
 
-        Prova pesi di orientamento decrescenti: a certe quote il wrist_flex
-        arriva a fine corsa e la verticalita' perfetta non e' raggiungibile.
+        pitch: angolo tra l'asse della pinza e la verticale verso il basso (0 = verticale, pi/2 = orizzontale
+        verso l'esterno); l'inclinazione sta nel piano verticale del braccio. roll: giunto wrist_roll (rad).
+        Il roll e' fissato; pan, lift, elbow e wrist_flex risolvono posizione + pitch. Se il pitch richiesto non e'
+        raggiungibile prova pesi di orientamento decrescenti, privilegiando la posizione.
         """
-        q0 = np.array([self.d.qpos[a] for a in self.arm_qadr])
-        best = None
-        for w in ((0.3, 0.1, 0.03, 0.0) if down else (0.0,)):
-            q, err = self._ik_once(target, q0, w, iters)
-            if best is None or err < best[1] - 1e-9:
-                best = (q, err)
-            if err < 1e-3:
-                break
+        phi = np.arctan2(target[1], target[0])
+        cur = np.array([self.d.qpos[a] for a in self.arm_qadr])
+        # continuazione sul pitch: per cambi grandi di inclinazione la soluzione diretta cade in minimi locali,
+        # quindi si risolve per passi (~0.4 rad), ognuno con partenza dalla soluzione precedente
+        p0 = self.orientation()[0]
+        n = max(1, int(np.ceil(abs(pitch - p0) / 0.4)))
+        q = cur
+        for k in range(1, n + 1):
+            pk = p0 + (pitch - p0) * k / n
+            want = np.array([np.sin(pk) * np.cos(phi), np.sin(pk) * np.sin(phi), -np.cos(pk)])
+            seeds = [q, np.array([-phi, -0.3, 1.0, 0.5, roll])]          # soluzione precedente, poi una di riserva
+            best = None
+            for q0 in seeds:
+                for w in (0.3, 0.1, 0.03, 0.0):
+                    qq, err = self._ik_once(target, q0, w, iters, want, roll)
+                    if best is None or err < best[1] - 1e-9:
+                        best = (qq, err)
+                    if err < 1e-3:
+                        break
+                if best[1] < 1e-3:
+                    break
+            q = best[0]
         self.last_ik_error = best[1]
-        return best[0]
+        return q
 
-    def _ik_once(self, target, q, w, iters):
-        q = q.copy()
+    def _ik_once(self, target, q, w, iters, want, roll):
+        q = q.copy(); q[4] = roll
         saved = self.d.qpos.copy()
-        want = np.array([0, 0, -1.0])
+        dofs = self.arm_dof[:4]                       # wrist_roll resta fisso
         for _ in range(iters):
             for a, x in zip(self.arm_qadr, q):
                 self.d.qpos[a] = x
@@ -117,13 +135,12 @@ class SimRobot:
             err_p = target - self.tcp()
             jp = np.zeros((3, self.m.nv)); jr = np.zeros((3, self.m.nv))
             mujoco.mj_jac(self.m, self.d, jp, jr, self.tcp(), self.m.site_bodyid[self.site])
-            J = jp[:, self.arm_dof]; e = err_p
+            J = jp[:, dofs]; e = err_p
             if w > 0:
-                ax = self._approach_world()
-                err_o = np.cross(ax, want)          # vettore di rotazione che allinea ax a want
-                J = np.vstack([J, w * jr[:, self.arm_dof]]); e = np.concatenate([err_p, w * err_o])
+                err_o = np.cross(self._approach_world(), want)   # rotazione che allinea l'asse a `want`
+                J = np.vstack([J, w * jr[:, dofs]]); e = np.concatenate([err_p, w * err_o])
             dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(len(e)), e)
-            q = np.clip(q + 0.5 * dq, self.lo, self.hi)
+            q[:4] = np.clip(q[:4] + 0.5 * dq, self.lo[:4], self.hi[:4])
             if np.linalg.norm(err_p) < 1e-4:
                 break
         for a, x in zip(self.arm_qadr, q):
@@ -133,6 +150,11 @@ class SimRobot:
         self.d.qpos[:] = saved
         mujoco.mj_forward(self.m, self.d)
         return q, err
+
+    def orientation(self):
+        """(pitch, roll) attuali in rad: pitch = angolo dell'asse della pinza dalla verticale verso il basso."""
+        ax = self._approach_world()
+        return float(np.arccos(np.clip(-ax[2], -1, 1))), float(self.d.qpos[self.arm_qadr[4]])
 
     # ---------- azione ----------
     def _run(self, seconds, ctrl_fn=None):
@@ -178,14 +200,19 @@ class SimRobot:
                 self.d.ctrl[a] = v
         self._run(seconds, ctrl)
 
-    def move_to(self, x, y, z, down=True, seconds=None):
-        """Porta la punta della pinza in (x,y,z) [m]. Ritorna l'errore finale [m]."""
+    def move_to(self, x, y, z, pitch=0.0, roll=0.0, seconds=None):
+        """Porta il punto di presa in (x,y,z) [m] con la pinza inclinata di `pitch` e polso ruotato di `roll` [rad].
+        Ritorna l'errore di posizione finale [m]."""
         for name, v in zip("xyz", (x, y, z)):
             lo, hi = WORKSPACE[name]
             if not lo <= v <= hi:
                 raise ValueError(f"{name}={v:.3f} fuori dal workspace consentito [{lo}, {hi}] m")
+        if not 0.0 <= pitch <= PITCH_MAX:
+            raise ValueError(f"pitch={pitch:.2f} fuori dai limiti [0, {PITCH_MAX}] rad")
+        if not self.lo[4] <= roll <= self.hi[4]:
+            raise ValueError(f"roll={roll:.2f} fuori dai limiti [{self.lo[4]:.2f}, {self.hi[4]:.2f}] rad")
         target = np.array([x, y, z], float)
-        q1 = self.ik(target, down)
+        q1 = self.ik(target, pitch, roll)
         self._move_joints(q1, seconds)
         self._run(0.3)
         return float(np.linalg.norm(self.gripper_pos() - target))
@@ -218,11 +245,30 @@ class SimRobot:
         self.gripper(GRIPPER_OPEN, 0.6)
 
     # ---------- solo simulazione ----------
+    def _set_free(self, body_name, pos, quat):
+        adr = self.m.jnt_qposadr[self.m.body(body_name).jntadr[0]]
+        self.d.qpos[adr:adr + 7] = list(pos) + list(quat)
+        self.d.qvel[self.m.jnt_dofadr[self.m.body(body_name).jntadr[0]]:][:6] = 0
+
     def shuffle(self, rng=None):
-        """Riposiziona il blocco a caso sul tavolo (fuori dal box)."""
+        """Riposiziona gli oggetti a caso sul tavolo (solo simulazione)."""
         rng = rng or np.random.default_rng()
-        b = self.m.body("block")
-        adr = self.m.jnt_qposadr[b.jntadr[0]]
-        self.d.qpos[adr:adr + 7] = [rng.uniform(0.17, 0.32), rng.uniform(-0.02, 0.15), 0.015, 1, 0, 0, 0]
-        self.d.qvel[:] = 0
+        if self.scene == "domino":                       # fila in piedi, posizione e rotazione casuali
+            poses = domino_poses(self.n_dominoes, rng.uniform(0.21, 0.29), rng.uniform(-0.05, 0.05), rng.uniform(-0.3, 0.3))
+            for i, (pos, quat) in enumerate(poses):
+                self._set_free(f"domino{i}", pos, quat)
+        else:
+            self._set_free("block", [rng.uniform(0.17, 0.32), rng.uniform(-0.02, 0.15), 0.015], [1, 0, 0, 0])
         mujoco.mj_forward(self.m, self.d)
+
+    def fallen_dominoes(self):
+        """Quanti domino sono caduti (asse z inclinato oltre 60 gradi). Verita' di simulazione, non per l'agente."""
+        z = [self.d.body(f"domino{i}").xmat.reshape(3, 3)[2, 2] for i in range(self.n_dominoes)]
+        return int(sum(1 for c in z if c < 0.5))
+
+    def scene_info(self):
+        """Stato dell'esperimento a colpo d'occhio (verita' di simulazione, mostrata nella UI)."""
+        if self.scene == "domino":
+            return f"domino caduti {self.fallen_dominoes()}/{self.n_dominoes}"
+        b, (cx, cy) = self.block_pos(), BOX_CENTER
+        return "blocco nel box" if abs(b[0] - cx) < 0.06 and abs(b[1] - cy) < 0.06 and b[2] < 0.05 else "blocco fuori dal box"

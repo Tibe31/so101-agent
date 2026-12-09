@@ -1,21 +1,22 @@
 <!doctype html><html lang="it"><meta charset="utf-8"><title>SO-101 agent</title>
 <style>
- body{margin:0;background:#101418;color:#e6e6e6;font:14px system-ui;display:grid;grid-template-columns:340px minmax(0,1fr);height:100vh}
- #left{padding:12px;border-right:1px solid #2a323a;display:flex;flex-direction:column;gap:8px;overflow:auto}
- #left img{width:100%;border-radius:6px;background:#000}
- .cam{position:relative}.cam span{position:absolute;left:6px;top:4px;background:#000a;padding:1px 6px;border-radius:4px;font-size:12px}
+ body{margin:0;background:#101418;color:#e6e6e6;font:14px system-ui;display:grid;grid-template-columns:minmax(0,1.9fr) minmax(300px,1fr);height:100vh}
+ #left{padding:10px;border-right:1px solid #2a323a;display:grid;grid-template-rows:minmax(0,1fr) minmax(0,1fr) auto;grid-template-columns:1fr 1fr;gap:8px;height:100vh;box-sizing:border-box}
+ #left img{width:100%;height:100%;object-fit:contain;border-radius:6px;background:#000;display:block}
+ .cam{position:relative;min-height:0;grid-column:1/3}.cam span{position:absolute;left:6px;top:4px;background:#000a;padding:1px 6px;border-radius:4px;font-size:12px}
  #right{min-width:0;display:flex;flex-direction:column;height:100vh}
- #bar{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid #2a323a}
- #log{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:6px}
- .u{background:#1d3a5f;align-self:flex-end;padding:6px 10px;border-radius:8px;max-width:80%}
- .t{background:#3a3320;padding:6px 10px;border-radius:8px;max-width:90%;white-space:pre-wrap}
- .c{background:#161c22;font:12px ui-monospace,monospace;padding:6px 10px;border-radius:6px;color:#9fb3c8;white-space:pre-wrap}
- .e{background:#4a1f1f;padding:6px 10px;border-radius:8px}.s{color:#8a97a3;font-size:12px}
+ #bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;border-bottom:1px solid #2a323a}
+ #log{flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:4px;font-size:12px}
+ .u{background:#1d3a5f;align-self:flex-end;padding:4px 8px;border-radius:8px;max-width:80%}
+ .t{background:#3a3320;padding:4px 8px;border-radius:8px;max-width:90%;white-space:pre-wrap}
+ .c{background:#161c22;font:11px ui-monospace,monospace;padding:3px 8px;max-height:6.5em;overflow:auto;border-radius:6px;color:#9fb3c8;white-space:pre-wrap}
+ .e{background:#4a1f1f;padding:4px 8px;border-radius:8px}.s{color:#8a97a3;font-size:12px}
  #inp{display:flex;gap:8px;padding:12px;border-top:1px solid #2a323a}
  #inp input{flex:1;padding:9px;border-radius:6px;border:1px solid #2a323a;background:#161c22;color:#fff}
  button{padding:8px 12px;border-radius:6px;border:1px solid #394450;background:#1b222a;color:#e6e6e6;cursor:pointer}
  #stop{background:#c62828;border-color:#c62828;font-weight:700;font-size:15px;padding:8px 22px}
  .u,.t,.c,.e{overflow-wrap:anywhere}
+ #log>*{flex:none}
  .pill{padding:2px 8px;border-radius:10px;background:#1b222a;font-size:12px}
 </style>
 <div id="left">
@@ -25,7 +26,7 @@
  <button onclick="post('/new');document.getElementById('log').innerHTML=''">New conversation</button>
 </div>
 <div id="right">
- <div id="bar"><b>SO-101 agent</b><span class="pill" id="st">...</span><span class="pill" id="cost"></span>
+ <div id="bar"><b>SO-101 agent</b><span class="pill" id="st">...</span><span class="pill" id="cost"></span><span class="pill" id="info" title="verita' di simulazione: l'agente non la vede"></span>
   <span style="flex:1"></span>
   <button onclick="post('/stop',{home:true})">Stop and go home</button><button id="stop" onclick="post('/stop',{})">STOP</button></div>
  <div id="log"></div>
@@ -43,10 +44,10 @@ es.onmessage=m=>{const e=JSON.parse(m.data);
  else if(e.kind==='text')add('t',e.text);
  else if(e.kind==='tool_use')add('c','▶ '+e.name+' '+JSON.stringify(e.input));
  else if(e.kind==='tool_result')add(e.error?'e':'c','← '+e.text);
- else if(e.kind==='result')add('s','fine ('+e.subtype+') · costo sessione $'+(e.cost||0).toFixed(3));
+ else if(e.kind==='result')add('s','fine ('+e.subtype+') · costo stimato sessione $'+(e.cost||0).toFixed(3));
  else if(e.kind==='error')add('e',e.text);
  else add('s',e.text);
 };
-setInterval(async()=>{const s=await (await fetch('/state')).json();$('st').textContent=s.busy?'Claude is working':'ready';
- $('cost').textContent=s.model+' · '+s.effort+' · $'+s.cost.toFixed(3)},1000);
+setInterval(async()=>{const s=await (await fetch('/state')).json();$('st').textContent=s.busy?'Claude is working':'ready';$('info').textContent=s.info;if(!window.ph){window.ph=1;$('p').placeholder=s.scene==='domino'?'es. fai cadere tutti i domino':'es. prendi il blocchetto grigio e mettilo nel box';}
+ $('cost').textContent=s.model+' · '+s.effort+' · costo stimato $'+s.cost.toFixed(3);$('cost').title='Stima a prezzi di listino API; con l abbonamento consuma la quota del piano, non e un addebito'},1000);
 </script></html>

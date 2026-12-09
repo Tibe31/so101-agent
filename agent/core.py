@@ -3,11 +3,11 @@ import asyncio, time
 from claude_agent_sdk import (ClaudeSDKClient, ClaudeAgentOptions, AssistantMessage, UserMessage, ResultMessage,
                               TextBlock, ToolUseBlock, ToolResultBlock)
 from .tools import Sim, build_server, ALLOWED
-from .prompt import SYSTEM_PROMPT
+from .prompt import build_prompt
 
 
 class AgentSession:
-    def __init__(self, sim: Sim, model="claude-opus-5-5", effort="medium", max_budget_usd=2.0, max_turns=60):
+    def __init__(self, sim: Sim, model="claude-opus-5-5", effort="medium", max_budget_usd=50.0, max_turns=60):
         self.sim, self.model, self.effort = sim, model, effort
         self.max_budget_usd, self.max_turns = max_budget_usd, max_turns
         self.server = build_server(sim)
@@ -19,7 +19,7 @@ class AgentSession:
 
     def _options(self):
         return ClaudeAgentOptions(
-            model=self.model, effort=self.effort, system_prompt=SYSTEM_PROMPT,
+            model=self.model, effort=self.effort, system_prompt=build_prompt(self.sim.robot.scene, self.sim.robot.n_dominoes),
             mcp_servers={"robot": self.server}, allowed_tools=ALLOWED,
             tools=[],                       # nessun tool built-in: niente file/bash, solo il robot
             setting_sources=[],             # non carica CLAUDE.md / memoria / skill dell'utente

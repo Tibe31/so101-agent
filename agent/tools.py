@@ -28,8 +28,11 @@ class RobotAPI:
     def pixel_to_table(self, u, v, z=0.0):           # camera front -> (x, y, z) in metri
         return self._r.pixel_to_table(u, v, z, "front")
 
-    def move_to(self, x, y, z):
-        return self._r.move_to(x, y, z)
+    def move_to(self, x, y, z, pitch=0.0, roll=0.0):
+        return self._r.move_to(x, y, z, pitch, roll)
+
+    def orientation(self):                           # (pitch, roll) attuali in rad
+        return self._r.orientation()
 
     def gripper(self, state):
         return self._r.gripper(GRIPPER_PRESETS[state] if isinstance(state, str) else state)
@@ -45,9 +48,9 @@ class RobotAPI:
 
 
 class Sim:
-    def __init__(self):
+    def __init__(self, scene="pick", n_dominoes=6):
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="sim")
-        self.robot: SimRobot = self.pool.submit(SimRobot).result()
+        self.robot: SimRobot = self.pool.submit(lambda: SimRobot(scene=scene, n_dominoes=n_dominoes)).result()
         self.api = RobotAPI(self.robot)
         self.latest: dict[str, bytes] = {}       # ultimo JPEG per camera (scritto dal thread sim)
         self.version = 0                          # incrementa a ogni pubblicazione
@@ -136,21 +139,29 @@ def build_server(sim: Sim):
         p = await sim.run(api.pixel_to_table, args["u"], args["v"], args.get("z", 0.0))
         return _text(f"x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f} (m)")
 
-    @tool("move_to", "Move the grasp point (the point between the open jaws, gripper pointing down) to world "
-          "(x, y, z) in meters. The arm moves there and stops. Returns the final position error. Rejects targets "
-          "outside the safe workspace x[0.10,0.38] y[-0.30,0.30] z[0.005,0.30].",
-          {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}},
+    @tool("move_to", "Move the grasp point (the point between the open jaws) to world (x, y, z) in meters, optionally "
+          "tilting and rotating the gripper. pitch (rad): 0 = gripper pointing straight down (default), larger = tilted "
+          "toward horizontal pointing away from the base (1.57 = horizontal); tilts up to about 1.2 rad are reliable, "
+          "close to horizontal may be unreachable or sag, so check the pitch reported in the result. roll (rad): rotates "
+          "the wrist around the gripper axis; with the gripper pointing down, roll=0 makes the jaws close along the arm's "
+          "radial direction (toward/away from the base) and roll=+-1.57 makes them close sideways. The arm moves there and "
+          "stops. Returns the final position error and the achieved pitch/roll. Rejects targets outside the safe workspace "
+          "x[0.10,0.38] y[-0.30,0.30] z[0.005,0.30], pitch outside [0,1.7], roll outside [-2.7,2.8].",
+          {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"},
+                                            "pitch": {"type": "number", "description": "rad, default 0"},
+                                            "roll": {"type": "number", "description": "rad, default 0"}},
            "required": ["x", "y", "z"]})
     @_guard
     async def move_to(args):
         try:
-            err = await sim.run(api.move_to, args["x"], args["y"], args["z"])
+            err = await sim.run(api.move_to, args["x"], args["y"], args["z"], args.get("pitch", 0.0), args.get("roll", 0.0))
         except ValueError as e:
             return _text(f"Refused: {e}", err=True)
         except Exception as e:                       # incluso Stopped
             return _text(f"Movement aborted: {type(e).__name__}: {e}", err=True)
-        p = api.tcp()
-        return _text(f"Reached x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; position error {err*1000:.1f} mm")
+        p, (pitch, roll) = api.tcp(), api.orientation()
+        return _text(f"Reached x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; position error {err*1000:.1f} mm; "
+                     f"achieved pitch {pitch:.2f} rad, roll {roll:.2f} rad")
 
     @tool("gripper", "Set the gripper: 'open' (fully open), 'pregrasp' (about 5.5 cm gap, right for a 3 cm object) "
           "or 'closed' (squeezes whatever is between the jaws).",
@@ -174,10 +185,11 @@ def build_server(sim: Sim):
             return _text(f"Aborted: {e}", err=True)
         return _text("Arm at home pose.")
 
-    @tool("get_state", "Current grasp-point position (m) and gripper jaw angle (rad).", {}, annotations=RO)
+    @tool("get_state", "Current grasp-point position (m), gripper pitch/roll and jaw angle (rad).", {}, annotations=RO)
     async def get_state(args):
-        p = api.tcp()
-        return _text(f"grasp point x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; jaw angle {api.jaw_angle():.2f} rad")
+        p, (pitch, roll) = api.tcp(), api.orientation()
+        return _text(f"grasp point x={p[0]:.4f} y={p[1]:.4f} z={p[2]:.4f}; pitch {pitch:.2f} rad, roll {roll:.2f} rad; "
+                     f"jaw angle {api.jaw_angle():.2f} rad")
 
     @tool("run_python", "Run Python in the robot process, e.g. to analyse camera images with OpenCV/numpy. "
           "Available names: robot (frame(cam)->RGB uint8 array, pixel_to_table(u,v,z), move_to, gripper, go_home, tcp()), "

@@ -12,12 +12,12 @@ STATIC = Path(__file__).parent / "static"
 CRLF = bytes((13, 10))
 
 
-def make_app(model, effort, speed=1.0):
+def make_app(model, effort, speed=1.0, scene="pick", n_dominoes=6):
     state = {}
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
-        state["sim"] = Sim()
+        state["sim"] = Sim(scene, n_dominoes)
         state["sim"].loop = asyncio.get_running_loop()
         state["sim"].robot.realtime = speed          # 1.0 = tempo reale, 2.0 = doppia velocita', 0 = il piu' veloce possibile
         state["agent"] = AgentSession(state["sim"], model=model, effort=effort)
@@ -62,7 +62,9 @@ def make_app(model, effort, speed=1.0):
     @app.get("/state")
     async def get_state():
         a = state["agent"]
-        return {"busy": a.busy, "cost": a.cost, "model": a.model, "effort": a.effort, "n": len(a.events)}
+        info = await state["sim"].run(state["sim"].robot.scene_info)
+        return {"busy": a.busy, "cost": a.cost, "model": a.model, "effort": a.effort, "n": len(a.events),
+                "scene": state["sim"].robot.scene, "info": info}
 
     @app.get("/events")
     async def events(since: int = 0):
@@ -113,6 +115,8 @@ if __name__ == "__main__":
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--scene", choices=["pick", "domino"], default="pick")
+    ap.add_argument("--dominoes", type=int, default=6, help="numero di domino (scena domino)")
     ap.add_argument("--speed", type=float, default=1.0, help="velocita' della simulazione (1 = tempo reale, 0 = massima)")
     a = ap.parse_args()
-    uvicorn.run(make_app(a.model, a.effort, a.speed), host="127.0.0.1", port=a.port, log_level="warning")
+    uvicorn.run(make_app(a.model, a.effort, a.speed, a.scene, a.dominoes), host="127.0.0.1", port=a.port, log_level="warning")

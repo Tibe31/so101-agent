@@ -1,4 +1,6 @@
-"""Scena MuJoCo: SO-101 + tavolo + blocchetto grigio + box + camere front/wrist.
+"""Scena MuJoCo: SO-101 + tavolo + camere front/wrist, e a scelta:
+  scene="pick"   blocchetto grigio + box aperto
+  scene="domino" una fila di domino in piedi, colori alternati nero/bianco
 
 Convenzioni: z su, il robot sta all'origine e la sua "fronte" e' +x.
 Il pavimento (z=0) e' la superficie del tavolo.
@@ -17,6 +19,23 @@ BLOCK_SIZE = 0.015  # mezzo lato: cubo da 3 cm
 BLOCK_POS = (0.25, 0.06, BLOCK_SIZE)
 BOX_CENTER = (0.22, -0.15)
 
+# Domino: mezze dimensioni (x = larghezza, y = spessore, z = altezza). La fila corre lungo y, quindi
+# si rovesciano lungo y; passo < altezza, cosi' ognuno colpisce il successivo cadendo.
+DOMINO_HALF = (0.015, 0.007, 0.03)          # 3 x 1.4 x 6 cm
+DOMINO_PITCH = 0.035
+DOMINO_ROW_CENTER = (0.25, 0.0)
+
+
+def domino_poses(n, cx=DOMINO_ROW_CENTER[0], cy=DOMINO_ROW_CENTER[1], yaw=0.0):
+    """Posizione (x,y,z) e quaternione di ogni domino in piedi; la fila e' ruotata di `yaw` attorno al centro."""
+    c, sn = np.cos(yaw), np.sin(yaw)
+    quat = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+    out = []
+    for i in range(n):
+        t = (i - (n - 1) / 2) * DOMINO_PITCH
+        out.append(([cx - t * sn, cy + t * c, DOMINO_HALF[2]], quat))
+    return out
+
 
 # Pad di collisione delle ganasce (box). Le mesh del modello hanno collisione a involucro
 # convesso: quello della ganascia fissa riempie lo spazio di presa e il blocco non entra.
@@ -25,9 +44,9 @@ BOX_CENTER = (0.22, -0.15)
 JAW_PADS = {
     "gripper": dict(pos=[-0.0154, -0.00022, -0.08363], quat=[0.70711, 0, 0.70711, 0],
                     size=[0.0205, 0.007, 0.0075]),
-    "moving_jaw_so101_v1": dict(pos=[-0.00651, -0.05736, 0.01902],
+    "moving_jaw_so101_v1": dict(pos=[-0.00681, -0.05984, 0.01902],     # fino alla punta reale (+0.7 cm), come il pad fisso
                                 quat=[-0.46912, 0.46912, -0.52908, 0.52908],
-                                size=[0.018, 0.006, 0.004]),
+                                size=[0.0205, 0.006, 0.004]),
 }
 
 
@@ -43,7 +62,7 @@ def _add_jaw_pads(spec):
                       rgba=[1, 0, 0, 0.0])         # invisibile; mettere alpha>0 per debug
 
 
-def build_spec() -> mujoco.MjSpec:
+def build_spec(scene="pick", n_dominoes=6) -> mujoco.MjSpec:
     spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
     _add_jaw_pads(spec)
     spec.option.timestep = 0.002
@@ -58,22 +77,30 @@ def build_spec() -> mujoco.MjSpec:
     w.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0.8, 0.6, 0.01],
                rgba=[0.86, 0.80, 0.68, 1])
 
-    # blocchetto grigio (corpo libero)
-    b = w.add_body(name="block", pos=BLOCK_POS)
-    b.add_freejoint()
-    b.add_geom(name="block_geom", type=mujoco.mjtGeom.mjGEOM_BOX,
-               size=[BLOCK_SIZE] * 3, rgba=[0.5, 0.5, 0.5, 1], mass=0.03, friction=[1.5, 0.02, 0.002],
-               solref=[0.004, 1], solimp=[0.95, 0.99, 0.001, 0.5, 2])
+    if scene == "pick":
+        # blocchetto grigio (corpo libero)
+        b = w.add_body(name="block", pos=BLOCK_POS)
+        b.add_freejoint()
+        b.add_geom(name="block_geom", type=mujoco.mjtGeom.mjGEOM_BOX,
+                   size=[BLOCK_SIZE] * 3, rgba=[0.5, 0.5, 0.5, 1], mass=0.03, friction=[1.5, 0.02, 0.002],
+                   solref=[0.004, 1], solimp=[0.95, 0.99, 0.001, 0.5, 2])
 
-    # box aperto: fondo + 4 pareti (statico)
-    cx, cy = BOX_CENTER
-    half, wall, h = 0.07, 0.004, 0.03
-    col = [0.2, 0.35, 0.7, 1]
-    box = w.add_body(name="box", pos=[cx, cy, 0])
-    box.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[half, half, wall], pos=[0, 0, wall], rgba=col)
-    for sx, sy, hx, hy in [(1, 0, wall, half), (-1, 0, wall, half), (0, 1, half, wall), (0, -1, half, wall)]:
-        box.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[hx, hy, h],
-                     pos=[sx * half, sy * half, h], rgba=col)
+        # box aperto: fondo + 4 pareti (statico)
+        cx, cy = BOX_CENTER
+        half, wall, h = 0.07, 0.004, 0.03
+        col = [0.2, 0.35, 0.7, 1]
+        box = w.add_body(name="box", pos=[cx, cy, 0])
+        box.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[half, half, wall], pos=[0, 0, wall], rgba=col)
+        for sx, sy, hx, hy in [(1, 0, wall, half), (-1, 0, wall, half), (0, 1, half, wall), (0, -1, half, wall)]:
+            box.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[hx, hy, h],
+                         pos=[sx * half, sy * half, h], rgba=col)
+    elif scene == "domino":
+        for i, (pos, quat) in enumerate(domino_poses(n_dominoes)):
+            body = w.add_body(name=f"domino{i}", pos=pos, quat=quat)
+            body.add_freejoint()
+            shade = 0.08 if i % 2 == 0 else 0.95            # nero / bianco alternati
+            body.add_geom(name=f"domino{i}_geom", type=mujoco.mjtGeom.mjGEOM_BOX, size=list(DOMINO_HALF),
+                          rgba=[shade, shade, shade, 1], mass=0.015, friction=[0.8, 0.01, 0.001])
 
     # camera fissa davanti al robot, guarda verso -x
     w.add_camera(name="front", pos=[0.75, 0.0, 0.45], mode=mujoco.mjtCamLight.mjCAMLIGHT_FIXED,
@@ -94,7 +121,7 @@ def _wrist_camera_pose():
     Calcolata in posa HOME e poi fissata nel frame del body `wrist_camera`
     (rigida, come una camera montata sul polso). Ganasce in basso nell'immagine.
     """
-    m = build_spec().compile()
+    m = build_spec("empty").compile()
     d = mujoco.MjData(m)
     _set_home(m, d)
     c = d.body("wrist_camera").xpos.copy()
@@ -107,8 +134,8 @@ def _wrist_camera_pose():
     return list(R.T @ f * 0.035), list(R.T @ right) + list(R.T @ up)
 
 
-def build_model():
-    spec = build_spec()
+def build_model(scene="pick", n_dominoes=6):
+    spec = build_spec(scene, n_dominoes)
     spec.visual.map.znear = 0.002
     pos, xyaxes = _wrist_camera_pose()
     cam_body = next(b for b in spec.bodies if b.name == "wrist_camera")
