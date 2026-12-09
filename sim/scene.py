@@ -1,0 +1,89 @@
+"""Scena MuJoCo: SO-101 + tavolo + blocchetto grigio + box + camere front/wrist.
+
+Convenzioni: z su, il robot sta all'origine e la sua "fronte" e' +x.
+Il pavimento (z=0) e' la superficie del tavolo.
+"""
+from pathlib import Path
+import mujoco
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+ROBOT_XML = ROOT / "assets/SO-ARM100/Simulation/SO101/so101_new_calib_camera.xml"
+
+JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+HOME = [0.0, -1.5, 1.5, 0.8, 0.0, 0.5]  # posa di riposo (rad)
+
+BLOCK_SIZE = 0.015  # mezzo lato: cubo da 3 cm
+BLOCK_POS = (0.25, 0.06, BLOCK_SIZE)
+BOX_CENTER = (0.22, -0.15)
+
+
+def build_spec() -> mujoco.MjSpec:
+    spec = mujoco.MjSpec.from_file(str(ROBOT_XML))
+    spec.option.timestep = 0.002
+    w = spec.worldbody
+
+    spec.add_texture(name="sky", type=mujoco.mjtTexture.mjTEXTURE_SKYBOX,
+                     builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
+                     rgb1=[0.75, 0.82, 0.9], rgb2=[0.35, 0.4, 0.45], width=256, height=1536)
+
+    # tavolo (piano z=0) con texture chiara, luci e skybox neutro
+    w.add_light(pos=[0.3, 0, 1.5], dir=[0, 0, -1], diffuse=[0.8, 0.8, 0.8])
+    w.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0.8, 0.6, 0.01],
+               rgba=[0.86, 0.80, 0.68, 1])
+
+    # blocchetto grigio (corpo libero)
+    b = w.add_body(name="block", pos=BLOCK_POS)
+    b.add_freejoint()
+    b.add_geom(name="block_geom", type=mujoco.mjtGeom.mjGEOM_BOX,
+               size=[BLOCK_SIZE] * 3, rgba=[0.5, 0.5, 0.5, 1], mass=0.03, friction=[1.2, 0.01, 0.001])
+
+    # box aperto: fondo + 4 pareti (statico)
+    cx, cy = BOX_CENTER
+    half, wall, h = 0.07, 0.004, 0.03
+    col = [0.2, 0.35, 0.7, 1]
+    box = w.add_body(name="box", pos=[cx, cy, 0])
+    box.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[half, half, wall], pos=[0, 0, wall], rgba=col)
+    for sx, sy, hx, hy in [(1, 0, wall, half), (-1, 0, wall, half), (0, 1, half, wall), (0, -1, half, wall)]:
+        box.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[hx, hy, h],
+                     pos=[sx * half, sy * half, h], rgba=col)
+
+    # camera fissa davanti al robot, guarda verso -x
+    w.add_camera(name="front", pos=[0.75, 0.0, 0.45], mode=mujoco.mjtCamLight.mjCAMLIGHT_FIXED,
+                 fovy=60, xyaxes=[0, 1, 0, -0.55, 0, 0.83])
+    return spec
+
+
+def _set_home(m, d):
+    for n, v in zip(JOINTS, HOME):
+        d.qpos[m.joint(n).qposadr[0]] = v
+        d.ctrl[m.actuator(n).id] = v
+    mujoco.mj_forward(m, d)
+
+
+def _wrist_camera_pose():
+    """Il modello non ha una <camera>: la orientiamo noi verso la punta della pinza.
+
+    Calcolata in posa HOME e poi fissata nel frame del body `wrist_camera`
+    (rigida, come una camera montata sul polso). Ganasce in basso nell'immagine.
+    """
+    m = build_spec().compile()
+    d = mujoco.MjData(m)
+    _set_home(m, d)
+    c = d.body("wrist_camera").xpos.copy()
+    R = d.body("wrist_camera").xmat.reshape(3, 3).copy()
+    f = d.site("gripperframe").xpos - c
+    f /= np.linalg.norm(f)
+    right = np.cross(f, [0, 1.0, 0]); right /= np.linalg.norm(right)
+    up = np.cross(right, f)
+    # 3.5 cm in avanti per uscire dalla mesh del modulo camera
+    return list(R.T @ f * 0.035), list(R.T @ right) + list(R.T @ up)
+
+
+def build_model():
+    spec = build_spec()
+    spec.visual.map.znear = 0.002
+    pos, xyaxes = _wrist_camera_pose()
+    cam_body = next(b for b in spec.bodies if b.name == "wrist_camera")
+    cam_body.add_camera(name="wrist", pos=pos, fovy=75, xyaxes=xyaxes)
+    return spec.compile()
