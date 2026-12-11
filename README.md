@@ -75,6 +75,55 @@ The agent uses the [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/o
 
 The cost shown in the UI is an **estimate** at API list prices. With a subscription login it consumes your plan's usage quota instead of being billed per token. `max_budget_usd` in `agent/core.py` is a safety cap on that estimate.
 
+## How the model controls the robot
+
+Short version: **Claude never sends motor commands.** It only reads text and images and calls a handful of functions ("tools"). Ordinary code turns those calls into joint movements. There is no trained robot policy: the intelligence is a general-purpose vision-language model that is told, in plain language, what the robot can do.
+
+**1. The prompt tells the model what world it is in.** Before your task, the model receives a system prompt (`agent/prompt.py`) that explains the coordinate frame (metres, x forward, y left, z up, origin at the robot base), the size of the objects, the workspace limits, what each tool does, and a working method ("look first, move above the object, descend, close the gripper, lift, check the result"). Your sentence ("put the cube with the first letter of the alphabet at the left") is added after it.
+
+**2. The model sees through tools.** `get_frame` returns a camera image (front or wrist) that the model looks at like any picture. `pixel_to_table` converts a pixel of the front camera into table coordinates (x, y), so "the cube I see at pixel (412, 230)" becomes "x=0.24, y=-0.05". For finer reading the model can run short OpenCV snippets on the frames (`run_python`), for example to crop and zoom on a letter.
+
+**3. The model acts through tools.** `move_to(x, y, z, pitch, roll)` asks the gripper to go to a point in space; `gripper` opens or closes the jaws; `go_home` and `get_state` do what they say. Behind `move_to` there is inverse kinematics: a solver that finds the five joint angles that put the gripper at the requested point and orientation. The model reasons in "where", the code computes "how".
+
+**4. Every call returns feedback, and the model decides the next step.** A tool result contains the achieved position, errors and warnings (for example "the gripper is tilted, do not descend" or "you are probably touching the table"), plus a new image when the model asks for one. The model reads it and chooses the next call. This repeats until it considers the task done or fails:
+
+```
+you:     "pick up the gray cube and put it in the box"
+model:   get_frame(front)                       -> image: a cube at the right, a blue box at the left
+model:   pixel_to_table(412, 230)               -> x=0.24, y=-0.05
+model:   gripper("open")                        -> ok
+model:   move_to(0.24, -0.05, 0.07)             -> reached, error 1 mm
+model:   move_to(0.24, -0.05, 0.02)             -> reached
+model:   gripper("close")                       -> closed on an object
+model:   move_to(0.24, -0.05, 0.10) ...         -> lifted
+model:   (moves above the box, opens the gripper)
+model:   get_frame(front)                       -> image: the cube is in the box
+model:   "Done."
+```
+
+**5. Code keeps the robot safe.** The model can only call the tools above, never the simulator or the motors directly. Each `move_to` is checked against a workspace box, only one motion runs at a time, movements are interpolated at a limited speed, and a STOP button interrupts the agent and freezes the arm. The agent never receives simulation ground truth: like on a real robot it only has images and its own estimates, so it has to verify its work by looking.
+
+### Where do the tools come from?
+
+They are not built into Claude: they are plain Python functions written in this repo and *offered* to the model.
+
+1. **Defined** in `agent/tools.py`: each tool is a function with a `@tool(name, description, parameter schema)` decorator. The name, description and schema are exactly what the model reads to learn that the tool exists and how to call it.
+2. **Published** with `create_sdk_mcp_server(...)`, which bundles them into a small [MCP](https://modelcontextprotocol.io) server (a standard way to give tools to a model). It runs inside the same process, not as an external service.
+3. **Registered** in `agent/core.py`: the Claude Agent SDK session is started with `mcp_servers={"robot": ...}`, an allow-list of these tools, and `tools=[]`, so the model has none of Claude Code's built-in tools (no files, no shell), only the robot ones.
+4. **Called**: the model never executes anything. It answers with a structured message such as "call `pixel_to_table` with u=412, v=230"; our process runs the matching function and sends the result (text or image) back to the model.
+
+```
+model  --"call get_frame(front)"-->  agent/tools.py  -->  RobotAPI  -->  SimRobot  -->  MuJoCo renders an image
+model  <--------- JPEG image -----------------------------------------------------------------'
+```
+
+What two of them do inside (`sim/backend.py`):
+
+- `get_frame` asks MuJoCo to render the scene from the camera's point of view and returns it as a JPEG. On a real robot this would be a webcam frame.
+- `pixel_to_table` is plain geometry, no intelligence: the pixel becomes a ray leaving the camera (from its position, orientation and field of view), and the point where the ray meets the plane at height `z` is the world position (x, y). This is why a real robot needs **camera calibration**: the real camera pose and lens parameters replace the simulated ones.
+
+In short: **text prompt → model reasoning → tool call → code (IK, limits) → simulated arm → camera image → back to the model.** The same loop is what a real robot would use; only the last two links change (see *Roadmap: real robot*).
+
 ## How it works
 
 ```
